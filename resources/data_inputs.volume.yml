@@ -1,0 +1,10 @@
+resources:
+  volumes: 
+    data_inputs:
+      catalog_name: ${var.catalog}
+      schema_name: bronze
+      name: data_inputs
+      volume_type: MANAGED
+      comment: Source files for the initial load
+      lifecycle:
+        prevent_destroy: true

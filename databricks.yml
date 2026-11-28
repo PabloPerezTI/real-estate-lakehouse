@@ -20,5 +20,6 @@ targets:
     mode: production
     workspace:
       host: "https://dbc-9b1dd76d-486a.cloud.databricks.com"
+      root_path: "/Workspace/Shared/${bundle.name}/${bundle.target}"
     variables:
       catalog: re_prod
