@@ -1,5 +1,5 @@
 bundle:
-  name: databricks
+  name: real_estate_lakehouse
 
 include:
   - resources/*.yml
