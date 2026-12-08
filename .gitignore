@@ -3,3 +3,5 @@ data/
 .venv
 simulator/output/
 simulator/state.json
+simulator/__pycache__/
+.databricks/
