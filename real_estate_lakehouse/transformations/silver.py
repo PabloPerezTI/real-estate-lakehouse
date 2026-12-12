@@ -4,7 +4,7 @@ from utilities.quality import failed_rules
 from utilities.rules.price_changes_rules import PRICE_CHANGE_CRITICAL_RULES, PRICE_CHANGE_QUARANTINE_RULES, PRICE_CHANGE_WARNING_RULES
 from utilities.rules.listings_rules import LISTING_CRITICAL_RULES, LISTING_QUARANTINE_RULES, LISTING_WARNING_RULES
 
-from utilities.listings import cast_listing_columns, null_unknown_prices
+from utilities.listings import cast_listing_columns, null_unknown_prices, add_property_key
 
 
 @dp.temporary_view(name="price_changes_evaluated")
@@ -25,6 +25,7 @@ def listings_evaluated():
         spark.readStream.table("csv_houses_madrid")
         .transform(cast_listing_columns)
         .transform(null_unknown_prices)
+        .transform(add_property_key)
         .withColumn("failed_rules",failed_rules(LISTING_QUARANTINE_RULES))
     )
 

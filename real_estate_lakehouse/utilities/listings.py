@@ -68,6 +68,17 @@ LISTING_COLUMN_TYPES = {
     "is_orientation_east": "BOOLEAN",
 }
 
+PROPERTY_KEY_COLUMNS = [
+    "neighborhood_id",
+    "street_name",
+    "street_number",
+    "floor",
+    "sq_mt_built",
+    "n_rooms",
+    "n_bathrooms",
+    "house_type_id",
+]
+
 METADATA_COLUMNS = ["_rescued_data", "_source_file", "_ingested_at"]
 IGNORED_SOURCE_COLUMNS = {}
 
@@ -89,6 +100,24 @@ def typed_column(name: str, sql_type: str) -> Column:
         return F.expr(f"try_cast(try_cast(`{name}` AS DOUBLE) AS INT)").alias(name)
     return F.expr(f"try_cast(`{name}` AS {sql_type})").alias(name)
 
+def add_property_key(df: DataFrame) -> DataFrame:
+    """
+    Add property_key: a SHA-256 hash of the physical attributes in
+    PROPERTY_KEY_COLUMNS, each cast to string, trimmed, lowercased and
+    with NULL replaced by 'NA', joined with '|'.
+    """
+    key_exprs = [
+        F.coalesce(
+            F.lower(F.trim(F.col(col_name).cast("string"))),
+            F.lit("NA"),
+        )
+        for col_name in PROPERTY_KEY_COLUMNS
+    ]
+
+    return df.withColumn(
+        "property_key",
+        F.sha2(F.concat_ws("|", *key_exprs), 256),
+    )
 
 def cast_listing_columns(df: DataFrame) -> DataFrame:
     """
