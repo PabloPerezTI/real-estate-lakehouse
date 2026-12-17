@@ -119,22 +119,24 @@ def add_property_key(df: DataFrame) -> DataFrame:
         F.sha2(F.concat_ws("|", *key_exprs), 256),
     )
 
-def cast_listing_columns(df: DataFrame) -> DataFrame:
+def cast_listing_columns(df: DataFrame, keep: tuple[str, ...] = ()) -> DataFrame:
     """
     Rename id to listing_id, give every column its type and keep the ingestion
-    metadata. Fails at pipeline start if bronze has a column the contract does
-    not know, so a schema change in the source never goes unnoticed.
+    metadata. Columns in keep (such as an event envelope) pass through untouched.
+    Fails at pipeline start if bronze has a column the contract does not know,
+    so a schema change in the source never goes unnoticed.
     """
     df = df.withColumnRenamed("id", "listing_id")
     df = df.withColumnRenamed("id_pisos", "source_listing_id")
-    known = set(LISTING_COLUMN_TYPES) | set(METADATA_COLUMNS) # | IGNORED_SOURCE_COLUMNS
+    known = set(LISTING_COLUMN_TYPES) | set(METADATA_COLUMNS) | set(keep)
     unexpected = set(df.columns) - known
     if unexpected:
         raise ValueError(f"Unexpected columns in bronze listings: {sorted(unexpected)}")
 
+    kept = [F.col(name) for name in keep]
     typed = [typed_column(name, sql_type) for name, sql_type in LISTING_COLUMN_TYPES.items()]
     metadata = [F.col(name) for name in METADATA_COLUMNS if name in df.columns]
-    return df.select(*typed, *metadata)
+    return df.select(*kept, *typed, *metadata)
 
 
 def null_unknown_prices(df: DataFrame) -> DataFrame:
