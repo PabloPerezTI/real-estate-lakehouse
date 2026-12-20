@@ -1,11 +1,12 @@
 import pyspark.pipelines as dp
 from pyspark.sql import DataFrame
 from pyspark.sql import functions as F
+from utilities.neighborhood import add_neighborhood_columns, NEIGHBORHOOD_COLUMNS
 
 INITIAL_LOAD_TS = "2025-12-31 00:00:00"
 
 PHYSICAL_COLUMNS = [
-    "neighborhood_id",
+    "neighborhood_code",
     "street_name",
     "street_number",
     "floor",
@@ -39,6 +40,7 @@ STATE_COLUMNS = [
 
 VERSION_COLUMNS = ["property_key", "listing_id", "change_ts", *PHYSICAL_COLUMNS, *BUILDING_COLUMNS, *STATE_COLUMNS]
 
+DATE_COLUMNS = [date_key, date, year, quarter, month, month_name, day_of_month, day_of_week, day_name, is_weekendg]
 
 def listing_property_keys() -> DataFrame:
     """Lookup of the property_key of every known listing, from the CSV and from new publications."""
@@ -59,11 +61,13 @@ def property_versions():
     initial = (
         spark.readStream.table("silver.listings")
         .withColumn("change_ts", F.to_timestamp(F.lit(INITIAL_LOAD_TS)))
+        .transform(add_neighborhood_columns)
         .select(*VERSION_COLUMNS)
     )
     published = (
         spark.readStream.table("silver.listing_publications")
         .withColumn("change_ts", F.col("event_ts"))
+        .transform(add_neighborhood_columns)
         .select(*VERSION_COLUMNS)
     )
     updated = (
@@ -87,3 +91,10 @@ dp.create_auto_cdc_flow(
     track_history_column_list=STATE_COLUMNS,
     except_column_list=["change_ts","listing_id"]
 )
+
+@dp.materialized_view(name="gold.dim_neighborhood")
+def dim_neighborhood():
+    initial = spark.readStream.table("silver.listings")
+    published = spark.readStream.table("silver.listing_publications")
+    df = initial.unionByName(published).distinct().transform(add_neighborhood_columns).select(*NEIGHBORHOOD_COLUMNS)
+    return df
