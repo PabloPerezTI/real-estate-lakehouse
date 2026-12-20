@@ -5,3 +5,5 @@ simulator/output/
 simulator/state.json
 simulator/__pycache__/
 .databricks/
+aut_*.txt
+ignore*

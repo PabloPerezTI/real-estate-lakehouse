@@ -2,20 +2,20 @@
 
 End-to-end **batch + streaming lakehouse on Databricks** that models the analytical side of an Idealista-style property portal.
 
-> **Status:** work in progress. This is a personal learning project.
+> **Status:** work in progress. This is a personal learning project. Bronze and silver are running in dev and prod; the gold star schema is next.
 
 ---
 
 ## Overview
 
-This project designs and builds the analytical (OLAP) platform of a property sales and rental portal similar to Idealista, using the Databricks Lakehouse platform.
+This project builds the analytical (OLAP) platform of a property sales and rental portal similar to Idealista, on the Databricks Lakehouse platform.
 
 It combines two data sources:
 
-- A **one-time batch load** of ~21,000 real property listings from the city of Madrid (Kaggle dataset).
-- A **simulated event stream** that represents what happens on the portal after that initial load: price changes and, later on, new listings.
+- A **one-time batch load** of 21,742 real property listings from the city of Madrid (Kaggle dataset).
+- A **simulated event stream** of what happens on the portal after that initial load: price changes, new listings, withdrawn listings and changes to the state of a property.
 
-Data is organised in a **medallion architecture** (bronze → silver → gold) on Unity Catalog, with governed tables, data lineage and incremental ingestion.
+Data is organised in a **medallion architecture** (bronze → silver → gold) on Unity Catalog, ingested incrementally with Auto Loader and transformed with Lakeflow Spark Declarative Pipelines. The whole project is deployed as code with Declarative Automation Bundles (formerly Databricks Asset Bundles) to separate `dev` and `prod` environments.
 
 ---
 
@@ -23,10 +23,17 @@ Data is organised in a **medallion architecture** (bronze → silver → gold) o
 
 | Source | Description | Load type |
 |---|---|---|
-| Kaggle CSV | ~21,000 listings from the city of Madrid. Each row is one listing. | Batch, once |
-| Event simulator | Python script that emits portal events (price changes, new listings) as JSON Lines files to S3. | Incremental |
+| Kaggle CSV | 21,742 listings from the city of Madrid. Each row is one listing. | Batch, once |
+| Event simulator | Python script that emits portal events as JSON Lines files to S3, one folder per event type. | Incremental |
 
-**Why a simulator?** There is no free public feed of listing events (price changes or updates to existing listings), so the simulator generates them on top of the real data.
+**Why a simulator?** There is no free public feed of listing events, so the simulator generates them on top of the real data. It is stateful and deterministic: each run continues from the last simulated day, and replaying a day always produces exactly the same events.
+
+| Event | What it represents | Approx. per simulated day |
+|---|---|---|
+| `price_changed` | A listing lowers its price | 435 |
+| `listing_published` | A new listing, built from a real CSV row used as a template (some re-publish an existing property) | 65 |
+| `listing_withdrawn` | A listing is taken down | 65 |
+| `property_updated` | The state of a property changes (energy certificate, air conditioning, renovation needed…) | 43 |
 
 ---
 
@@ -34,20 +41,22 @@ Data is organised in a **medallion architecture** (bronze → silver → gold) o
 
 ```mermaid
 flowchart LR
-    CSV["Kaggle CSV"] -->|"batch, once"| B1["Bronze · initial load"]
-    SIM["Event simulator"] -->|"JSON Lines"| S3[("S3 landing zone")]
-    S3 -->|"Auto Loader"| B2["Bronze · events"]
-    B1 --> SV["Silver · cleaned and conformed"]
-    B2 --> SV
-    SV --> G["Gold · star schema"]
+    CSV["Kaggle CSV"] -->|"batch, once"| VOL[("UC Volume")]
+    SIM["Event simulator"] -->|"JSON Lines, one folder per event type"| S3[("S3 landing zone")]
+    VOL -->|"Auto Loader"| B["Bronze"]
+    S3 -->|"Auto Loader"| B
+    B --> SV["Silver: typed, deduplicated, quarantine"]
+    SV --> G["Gold: star schema (next)"]
+    S3 -.->|"file arrival trigger"| JOB["Lakeflow Job"]
+    JOB -.->|"runs"| B
 ```
 
 | Layer | Contents |
 |---|---|
-| **Landing (S3)** | Event files written by the simulator, stored exactly as received. |
-| **Bronze** | Raw data from each source with no modifications, preserving lineage and fidelity to the source. |
-| **Silver** | Cleaned and typed data. Both sources are merged into common tables, a synthetic property key (`propiedad_key`) is derived, and duplicate events are removed by `event_id`. |
-| **Gold** *(planned)* | Star schema: fact tables (publications, price changes) and dimensions (property with change history, neighbourhood, date). |
+| **Landing** | CSV in a Unity Catalog Volume; event files in S3 (`landing/events/<event_type>/`), stored exactly as received. |
+| **Bronze** | One streaming table per source (`csv_houses_madrid`, `events_price_changed`, `events_listing_published`, `events_listing_withdrawn`, `events_property_updated`), unchanged from the source plus ingestion metadata (source file, ingestion time). |
+| **Silver** | Typed and cleaned tables at the grain of each source: `listings`, `price_changes`, `listing_publications`, `listing_withdrawals`, `property_updates`. Events are deduplicated by `event_id`, a synthetic `property_key` is derived, and every table has a `_quarantine` twin for rows that break a data quality rule. |
+| **Gold** *(next)* | Star schema: fact tables for publications, price changes and the full life cycle of each listing, and dimensions for the property (with SCD2 history), the neighbourhood and the date. |
 
 ---
 
@@ -55,15 +64,90 @@ flowchart LR
 
 ### Listings and properties are separate entities
 
-A listing belongs to exactly one property, and a property can have many listings (N:1). The same property often appears in several listings, so keeping both entities makes it possible to answer both *"how many listings are there?"* and *"how many properties are for sale?"*.
+A listing belongs to exactly one property, and a property can have many listings (N:1). Keeping both entities makes it possible to answer both *"how many listings are there?"* and *"how many properties are for sale?"*.
 
-The source has no property identifier, so silver derives a synthetic key from stable physical attributes of the property.
+The source has no property identifier, so silver derives `property_key`: a SHA-256 hash of stable physical attributes (neighbourhood, street, number, floor, built area, rooms, bathrooms and house type), normalised before hashing. In the initial load, 21,616 valid listings map to 20,129 distinct properties.
 
 ### Validity flags decide whether a price is usable
 
-The source includes flags such as `is_rent_price_known`. Some listings have the flag set to `false` and still contain a numeric `rent_price`, so the value alone cannot be trusted. Price validity is decided by the flag, never by the value itself.
+The source includes flags such as `is_rent_price_known`. Some listings have the flag set to `false` and still contain a numeric price, so the value alone cannot be trusted. Silver keeps a price only when its flag is true and turns the rest into `NULL`, the single representation of "unknown".
 
-The full design rationale is documented in [`docs/design.md`](docs/design.md).
+### Bad rows go to quarantine, not to the bin
+
+Every silver table follows the same pattern, generated by one function: a view evaluates the data quality rules, valid rows go to the main table and rows that break a rule go to a `_quarantine` table together with the names of the rules they break. Rules live outside the pipeline code, in three levels:
+
+| Level | Effect | Example |
+|---|---|---|
+| Critical | Stops the pipeline: the source contract is broken | `has_event_id` |
+| Quarantine | Routes the row to the quarantine table | `positive_sq_mt_built` |
+| Warning | Only recorded as a metric | `no_rescued_data` |
+
+### Idempotent consumers
+
+The simulator delivers events at least once (it uploads before saving its state), and silver deduplicates by `event_id`. Re-sending a file never creates duplicates downstream.
+
+The full design rationale is documented in [`docs/design.md`](docs/design.md) (Spanish version: [`docs/design_es.md`](docs/design_es.md)).
+
+---
+
+## Deployment
+
+Everything Databricks runs is defined as code in the bundle:
+
+| Resource | File | What it does |
+|---|---|---|
+| Pipeline | `resources/real_estate_lakehouse.pipeline.yml` | Serverless Declarative Pipeline with bronze and silver |
+| Job | `resources/refresh_lakehouse.job.yml` | Runs the pipeline when new files arrive in the S3 landing zone (file arrival trigger) |
+| Volume | `resources/data_inputs.volume.yml` | Managed Volume that holds the initial CSV, protected against accidental deletion |
+
+Two targets share the same code and differ only in configuration:
+
+| Target | Catalog | Mode |
+|---|---|---|
+| `dev` | `re_dev` | Development: resources prefixed with the user's name and triggers paused |
+| `prod` | `re_prod` | Production: single shared deployment, triggers active |
+
+The catalog is a bundle variable: tables use two-part names (`silver.listings`) and inherit the pipeline's catalog, and paths reach the code through the pipeline configuration, so the Python code never knows which environment it runs in.
+
+```bash
+databricks bundle validate
+databricks bundle deploy            # dev (default target)
+databricks bundle deploy -t prod
+databricks bundle run refresh_lakehouse
+```
+
+### Setup not covered by the bundle
+
+- Unity Catalog catalogs `re_dev` and `re_prod`, with schemas `bronze`, `silver` and `gold`.
+- An external location for the S3 bucket, backed by an IAM role.
+- Uploading the CSV once per environment:
+
+```bash
+databricks fs cp data/raw_houses_madrid.csv dbfs:/Volumes/<catalog>/bronze/data_inputs/initial_load/raw_houses_madrid.csv
+```
+
+### Running the simulator
+
+```bash
+python simulator/simulate.py --days 3            # dry run: local files only
+python simulator/simulate.py --days 3 --upload   # upload to S3 and save the state
+```
+
+Uploads use a dedicated IAM user that can only write to the landing prefix. If the local state is lost, `simulator/rebuild_state.py` rebuilds it by replaying the simulated days.
+
+---
+
+## Repository structure
+
+```
+├── databricks.yml                  Bundle root: variables and targets
+├── resources/                      Pipeline, Job and Volume definitions
+├── real_estate_lakehouse/
+│   ├── transformations/            Pipeline code: bronze.py, silver.py
+│   └── utilities/                  Pure DataFrame functions and data quality rules
+├── simulator/                      Event simulator and state rebuild script
+└── docs/                           Design documentation
+```
 
 ---
 
@@ -72,9 +156,12 @@ The full design rationale is documented in [`docs/design.md`](docs/design.md).
 | Area | Tools |
 |---|---|
 | Platform | Databricks Free Edition: Unity Catalog, Delta Lake, Auto Loader |
+| Transformation | Lakeflow Spark Declarative Pipelines (PySpark) with expectations |
+| Orchestration | Lakeflow Jobs with a file arrival trigger |
+| Deployment | Declarative Automation Bundles, `dev` and `prod` targets |
 | Storage | AWS S3, connected through a Unity Catalog external location |
 | Event simulator | Python (pandas, boto3) |
-| Planned | Lakeflow Spark Declarative Pipelines, Lakeflow Jobs, Databricks Asset Bundles, GitHub Actions |
+| Planned | AUTO CDC for SCD2, pytest, GitHub Actions |
 
 ---
 
@@ -83,14 +170,18 @@ The full design rationale is documented in [`docs/design.md`](docs/design.md).
 - [x] Data model design
 - [x] Unity Catalog setup (`dev` and `prod` catalogs with medallion schemas)
 - [x] S3 landing zone connected through an external location
-- [ ] Event simulator *(in progress)*
-- [ ] Bronze ingestion pipeline
-- [ ] Silver and gold layers
-- [ ] Orchestration and CI/CD
+- [x] Event simulator (price changes, new listings, withdrawals, property updates)
+- [x] Bronze ingestion with Auto Loader
+- [x] Silver for listings and price changes, with deduplication and quarantine
+- [x] Deployment as code with bundles to `dev` and `prod`, file arrival Job
+- [ ] Silver for listing publications, withdrawals and property updates *(in progress)*
+- [ ] Gold star schema with SCD2 property dimension
+- [ ] CI/CD with tests on pull requests
 
 ---
 
 ## Limitations
 
-- **Databricks Free Edition:** serverless compute only and daily usage quotas. This shapes some design choices, such as running incremental batches instead of an always-on stream.
-- **Simulated events:** listing changes are generated by the simulator rather than consumed from a real API, since no free public source of listing events exists.
+- **Databricks Free Edition:** serverless compute only, daily usage quotas and only one pipeline of each type running at a time. The whole medallion therefore lives in a single pipeline, triggered incrementally instead of running as an always-on stream.
+- **Single workspace:** environments are separated by catalog (`re_dev`, `re_prod`) rather than by workspace.
+- **Simulated events:** portal activity is generated by the simulator rather than consumed from a real API, since no free public source of listing events exists.
