@@ -40,8 +40,6 @@ STATE_COLUMNS = [
 
 VERSION_COLUMNS = ["property_key", "listing_id", "change_ts", *PHYSICAL_COLUMNS, *BUILDING_COLUMNS, *STATE_COLUMNS]
 
-DATE_COLUMNS = [date_key, date, year, quarter, month, month_name, day_of_month, day_of_week, day_name, is_weekendg]
-
 def listing_property_keys() -> DataFrame:
     """Lookup of the property_key of every known listing, from the CSV and from new publications."""
     return (
@@ -94,7 +92,8 @@ dp.create_auto_cdc_flow(
 
 @dp.materialized_view(name="gold.dim_neighborhood")
 def dim_neighborhood():
-    initial = spark.readStream.table("silver.listings")
-    published = spark.readStream.table("silver.listing_publications")
+    """One row per neighborhood, parsed from the neighborhood_id of every known listing."""
+    initial = spark.read.table("silver.listings").select("neighborhood_id")
+    published = spark.read.table("silver.listing_publications").select("neighborhood_id")
     df = initial.unionByName(published).distinct().transform(add_neighborhood_columns).select(*NEIGHBORHOOD_COLUMNS)
     return df
