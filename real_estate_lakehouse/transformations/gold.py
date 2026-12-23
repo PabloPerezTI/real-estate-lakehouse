@@ -40,11 +40,15 @@ STATE_COLUMNS = [
 
 VERSION_COLUMNS = ["property_key", "listing_id", "change_ts", *PHYSICAL_COLUMNS, *BUILDING_COLUMNS, *STATE_COLUMNS]
 
-def listing_property_keys() -> DataFrame:
-    """Lookup of the property_key of every known listing, from the CSV and from new publications."""
+def listing_keys() -> DataFrame:
+    """
+    Lookup of the keys of every known listing, from the CSV and from new publications: its property_key and its neighborhood_code.
+    """
     return (
-        spark.read.table("silver.listings").select("listing_id", "property_key")
-        .unionByName(spark.read.table("silver.listing_publications").select("listing_id", "property_key"))
+        spark.read.table("silver.listings").select("listing_id", "property_key", "neighborhood_id")
+        .unionByName(spark.read.table("silver.listing_publications").select("listing_id", "property_key", "neighborhood_id"))
+        .transform(add_neighborhood_columns)
+        .select("listing_id", "property_key", "neighborhood_code")
     )
 
 
@@ -70,7 +74,7 @@ def property_versions():
     )
     updated = (
         spark.readStream.table("silver.property_updates")
-        .join(listing_property_keys(), "listing_id")
+        .join(listing_keys(), "listing_id")
         .withColumn("change_ts", F.col("event_ts"))
         .select("property_key", "listing_id", "change_ts", *STATE_COLUMNS)
     )
@@ -97,3 +101,25 @@ def dim_neighborhood():
     published = spark.read.table("silver.listing_publications").select("neighborhood_id")
     df = initial.unionByName(published).distinct().transform(add_neighborhood_columns).select(*NEIGHBORHOOD_COLUMNS)
     return df
+
+
+@dp.table(name="gold.fact_price_changes")
+@dp.expect("has_property_key","property_key IS NOT NULL")
+def fact_price_changes():
+    """
+    One row per listing price change, with the keys of its property,
+    neighborhood and date. Changes of listings not found in silver keep
+    NULL keys instead of being dropped.
+    """
+    fact_price_changes = (
+        spark.readStream.table("silver.price_changes")
+        .join(listing_keys(), "listing_id", how="left")
+        .select("event_id","listing_id","property_key",
+                F.col("old_price").alias("old_price_eur"),
+                F.col("new_price").alias("new_price_eur"),
+                (F.col("new_price") - F.col("old_price")).alias("price_change_eur"),
+                F.coalesce(F.date_format("event_ts", "yyyyMMdd").cast("int"), F.lit(-1)).alias("date_key"),
+                "neighborhood_code","event_ts")
+    )
+
+    return fact_price_changes
