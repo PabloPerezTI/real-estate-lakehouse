@@ -32,7 +32,7 @@ def add_neighborhood_columns(df: DataFrame) -> DataFrame:
             "district_code", F.expr(r"try_cast(regexp_extract(neighborhood_id, 'District (\\d+):', 1) AS INT)"),
         )
         .withColumn(
-            "district_name", F.nullif(F.regexp_extract(F.col("neighborhood_id"), r"District \d+: (.+)$", 1), F.lit("")),
+            "district_name", F.nullif(F.regexp_extract(F.col("neighborhood_id"), r"District \d+: (\w+)$", 1), F.lit("")),
         )
     )
     return df_neighborhood_cols
