@@ -3,7 +3,8 @@ data/
 .venv
 simulator/output/
 simulator/state.json
-simulator/__pycache__/
+__pycache__/
+.pytest_cache/
 .databricks/
 aut_*.txt
 ignore*
