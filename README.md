@@ -2,7 +2,7 @@
 
 End-to-end **batch + streaming lakehouse on Databricks** that models the analytical side of an Idealista-style property portal.
 
-> **Status:** work in progress. This is a personal learning project. The full medallion, including a gold star schema, runs in dev. Prod still runs an earlier release without gold; automated deployment to prod is next.
+> **Status:** work in progress. This is a personal learning project. The full medallion, including a gold star schema, runs in dev and prod, and every merge to `main` is deployed to prod automatically. A semantic layer on top of gold is next.
 
 ---
 
@@ -148,17 +148,21 @@ Two targets share the same code and differ only in configuration:
 
 The catalog is a bundle variable: tables use two-part names (`silver.listings`) and inherit the pipeline's catalog, and paths reach the code through the pipeline configuration, so the Python code never knows which environment it runs in.
 
+During development, `dev` is deployed and run by hand:
+
 ```bash
 databricks bundle validate
-databricks bundle deploy            # dev (default target)
-databricks bundle deploy -t prod
+databricks bundle deploy
 databricks bundle run refresh_lakehouse
 ```
+
+`prod` is only deployed by GitHub Actions (see [CI/CD](#cicd)).
 
 ### Setup not covered by the bundle
 
 - Unity Catalog catalogs `re_dev` and `re_prod`, with schemas `bronze`, `silver` and `gold`.
 - An external location for the S3 bucket, backed by an IAM role.
+- A service principal that deploys and runs `prod`, with privileges only on `re_prod` and read access to the external location. Its OAuth credentials are stored in the `prod` environment of the GitHub repository.
 - Uploading the CSV once per environment:
 
 ```bash
@@ -176,7 +180,19 @@ Uploads use a dedicated IAM user that can only write to the landing prefix. If t
 
 ---
 
-## Tests and CI
+## CI/CD
+
+| When | Workflow | What it does |
+|---|---|---|
+| A pull request to `main` is opened or updated | [`ci.yml`](.github/workflows/ci.yml) | Runs the unit tests |
+| A pull request is merged to `main` | [`cd.yml`](.github/workflows/cd.yml) | Validates the bundle and deploys it to `prod` |
+
+- **Protected `main`:** a ruleset only accepts changes through a pull request, and it cannot be merged unless the tests pass.
+- **Nobody deploys to `prod` by hand:** the workflow signs in as a service principal, which also owns and runs the production pipeline and Job. Its credentials are only available to workflows that run on `main`.
+- **Deploying is not running:** a deployment updates the code and the configuration. Data is processed when new files arrive, with the latest deployed version.
+- **One deployment at a time:** if two pull requests are merged in a row, the second deployment waits for the first.
+
+### Unit tests
 
 The transformation logic lives in pure functions (DataFrame in, DataFrame out), so it can be tested without a Databricks workspace. The suite runs with pytest on a local Spark session configured like serverless compute (ANSI mode, UTC).
 
@@ -185,8 +201,6 @@ The transformation logic lives in pure functions (DataFrame in, DataFrame out), 
 | `test_listings.py` | The identity rules of `property_key` and the price validity flags |
 | `test_neighborhood.py` | The parsing of the neighbourhood text into codes and names |
 | `test_rules.py` | Data quality rule names are unique per table, as the pipeline requires |
-
-GitHub Actions runs the suite on every pull request to `main` ([`ci.yml`](.github/workflows/ci.yml)). `main` is protected by a ruleset: changes only arrive through a pull request, and it cannot be merged unless the tests pass.
 
 To run the tests locally (Python 3.12 and Java 17):
 
@@ -200,7 +214,7 @@ pytest
 ## Repository structure
 
 ```
-├── .github/workflows/              CI: unit tests on pull requests
+├── .github/workflows/              CI (tests on pull requests) and CD (deployment to prod)
 ├── databricks.yml                  Bundle root: variables and targets
 ├── resources/                      Pipeline, Job and Volume definitions
 ├── real_estate_lakehouse/
@@ -221,7 +235,7 @@ pytest
 | Transformation | Lakeflow Spark Declarative Pipelines (PySpark and SQL) with expectations and AUTO CDC |
 | Orchestration | Lakeflow Jobs with a file arrival trigger |
 | Deployment | Declarative Automation Bundles, `dev` and `prod` targets |
-| Testing and CI | pytest, GitHub Actions |
+| Testing and CI/CD | pytest, GitHub Actions |
 | Storage | AWS S3, connected through a Unity Catalog external location |
 | Event simulator | Python (pandas, boto3) |
 
@@ -238,7 +252,7 @@ pytest
 - [x] Deployment as code with bundles to `dev` and `prod`, file arrival Job
 - [x] Gold star schema: price change fact, SCD2 property dimension, neighbourhood and date
 - [x] CI: unit tests on every pull request and protected `main`
-- [ ] CD: automated deployment to `prod` when a pull request is merged
+- [x] CD: automated deployment to `prod` when a pull request is merged
 - [ ] Listing life cycle as an accumulating snapshot (`fact_listings`)
 - [ ] Semantic layer with Unity Catalog metric views, and a Genie agent evaluated against a set of benchmark questions
 

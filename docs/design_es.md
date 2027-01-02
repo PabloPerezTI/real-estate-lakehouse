@@ -332,8 +332,10 @@ Ejemplo de evento `price_changed`:
 | Tipo de tabla | Streaming table para lo que se procesa una vez y en orden (bronze, silver, `fact_price_changes`, `dim_property`). Materialized view para el resultado de una consulta sobre el estado actual (`dim_neighborhood`, `dim_date`) |
 | Checkpoint y tabla | **Son una pareja**, y la pipeline gestiona los dos. Un full refresh los borra juntos. En silver y gold es seguro mientras la capa anterior esté completa; en bronze, solo mientras sigan existiendo los ficheros de origen |
 | Orquestación | Un Lakeflow Job lanza la pipeline cuando llegan ficheros nuevos a la landing zone (trigger de file arrival). En `dev` el trigger está en pausa |
-| Despliegue | Pipeline, Job y Volume definidos como código con Declarative Automation Bundles, con targets `dev` y `prod` |
-| Tests y CI | Tests unitarios de las funciones de transformación con pytest. GitHub Actions los ejecuta en cada pull request, y `main` no admite un merge si fallan |
+| Despliegue | Pipeline, Job y Volume definidos como código con Declarative Automation Bundles, con targets `dev` y `prod`. `dev` se despliega a mano; `prod`, solo desde GitHub Actions cuando se mergea una pull request a `main` |
+| Identidad de producción | Un service principal despliega, posee y ejecuta la pipeline y el Job de `prod`. Solo puede usar y crear objetos en `re_prod` y leer la landing zone. Las personas solo leen `prod` |
+| Desplegar frente a ejecutar | Un despliegue actualiza código y configuración, y nunca procesa datos. Los procesa el Job cuando llegan ficheros. Las cargas iniciales y los full refresh se lanzan a mano |
+| Tests y CI/CD | Tests unitarios de las funciones de transformación con pytest. GitHub Actions los ejecuta en cada pull request, y `main` no admite un merge si fallan. El despliegue valida antes el bundle, y solo se ejecuta un despliegue a la vez |
 
 **Restricciones de Databricks Free Edition que condicionan el diseño:**
 - Solo compute serverless; no se pueden modificar configuraciones de Spark.
