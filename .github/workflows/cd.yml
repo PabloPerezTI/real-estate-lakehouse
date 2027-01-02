@@ -1,0 +1,27 @@
+name: CD
+
+on:
+  push:
+    branches: [main]
+
+concurrency: deploy-prod
+
+jobs:
+  deploy-prod:
+    runs-on: ubuntu-latest
+    environment: prod
+    env:
+      DATABRICKS_CLIENT_ID: ${{ secrets.DATABRICKS_CLIENT_ID }}
+      DATABRICKS_CLIENT_SECRET: ${{ secrets.DATABRICKS_CLIENT_SECRET }}
+    steps:
+      - name: Get the code
+        uses: actions/checkout@v7
+
+      - name: Install Databricks CLI 
+        uses: databricks/setup-cli@v1.26.0
+
+      - name: Validate the bundle
+        run: databricks bundle validate -t prod
+
+      - name: Deploy to prod
+        run: databricks bundle deploy -t prod
