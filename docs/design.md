@@ -330,8 +330,10 @@ Example `price_changed` event:
 | Table type | Streaming table for what is processed once and in order (bronze, silver, `fact_price_changes`, `dim_property`). Materialized view for the result of a query on the current state (`dim_neighborhood`, `dim_date`) |
 | Checkpoint and table | **They are a pair**, and the pipeline manages both. A full refresh clears them together. In silver and gold it is safe while the previous layer is complete; in bronze, only while the source files still exist |
 | Orchestration | A Lakeflow Job runs the pipeline when new files arrive in the landing zone (file arrival trigger). The trigger is paused in `dev` |
-| Deployment | Pipeline, Job and Volume defined as code with Declarative Automation Bundles, with `dev` and `prod` targets |
-| Tests and CI | Unit tests of the transformation functions with pytest. GitHub Actions runs them on every pull request, and `main` does not accept a merge if they fail |
+| Deployment | Pipeline, Job and Volume defined as code with Declarative Automation Bundles, with `dev` and `prod` targets. `dev` is deployed by hand; `prod`, only by GitHub Actions when a pull request is merged to `main` |
+| Production identity | A service principal deploys, owns and runs the `prod` pipeline and Job. It can only use and create objects in `re_prod` and read the landing zone. People only read `prod` |
+| Deploying vs. running | A deployment updates code and configuration, and never processes data. The Job processes it when files arrive. Initial loads and full refreshes are launched by hand |
+| Tests and CI/CD | Unit tests of the transformation functions with pytest. GitHub Actions runs them on every pull request, and `main` does not accept a merge if they fail. The deployment validates the bundle first, and only one deployment runs at a time |
 
 **Databricks Free Edition constraints that shape the design:**
 - Serverless compute only; Spark configurations cannot be changed.
